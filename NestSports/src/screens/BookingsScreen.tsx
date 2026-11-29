@@ -10,6 +10,7 @@ import {
   Alert,
   Modal,
   ActivityIndicator,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -178,10 +179,16 @@ export default function BookingsScreen() {
         .filter(([, q]) => q > 0)
         .map(([itemId, quantity]) => ({ itemId, quantity }));
       const res: any = await bookingAPI.create({ ...bookingForm, items });
-      if (res.payment) {
+      if (res.payment?.amount > 0) {
         Alert.alert(
-          'Payment required',
-          'This booking needs online payment. Complete it from the web dashboard to confirm.',
+          'Booking fee',
+          `Pay ₹${res.payment.amount} by UPI or at the club.`,
+          res.payment.upiUri
+            ? [
+                { text: 'Later', style: 'cancel' },
+                { text: 'Pay with UPI', onPress: () => Linking.openURL(res.payment.upiUri).catch(() => {}) },
+              ]
+            : undefined,
         );
       }
       setFormVisible(false);

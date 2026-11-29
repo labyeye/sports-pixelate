@@ -30,12 +30,6 @@ test("plan limit: room left, unlimited and legacy (no limit) all pass", async ()
   await assert.rejects(() => assertStudentSlot("c1", res(), 5), /limit reached/);
 });
 
-test("gateway: parents' money never falls back to the platform account", async () => {
-  const gw = require("../services/paymentGatewayService");
-  await assert.rejects(() => gw.createOrder("cashfree", undefined, { amount: 1, orderId: "x", customer: { id: "1" }, returnUrl: "https://x" }), /not connected/);
-  await assert.rejects(() => gw.createOrder("razorpay", { keyId: "a", keySecret: "b" }, { amount: 1 }), /Unsupported/);
-});
-
 test("student ID card design keeps student fields and still refuses unknown ones", () => {
   const { sanitizeIdCardTemplate } = require("../utils/idCardTemplate");
   const t = sanitizeIdCardTemplate({

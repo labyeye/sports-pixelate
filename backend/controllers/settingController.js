@@ -8,21 +8,13 @@ const {
 } = require("../utils/admissionFormTemplate");
 const { validateMagicBytes } = require("../middleware/upload");
 
-// Tells the app which gateway secrets are saved (they are never sent back) so it can show "connected".
-async function withSecretFlags(setting) {
+const { LEGACY, UPI_RE } = require("../services/upi");
+const withSecretFlags = async (setting) => {
   if (!setting) return setting;
-  const s = await Setting.findOne({ company: setting.company })
-    .select("+cashfreeSecretKey +phonepeSaltKey +paytmMerchantKey")
-    .lean();
-  return {
-    ...setting.toJSON(),
-    gatewaySecretsSet: {
-      cashfree: !!s?.cashfreeSecretKey,
-      phonepe: !!s?.phonepeSaltKey,
-      paytm: !!s?.paytmMerchantKey,
-    },
-  };
-}
+  const o = setting.toJSON();
+  for (const k of Object.keys(o)) if (LEGACY.test(k)) delete o[k];
+  return o;
+};
 
 const getSettings = asyncHandler(async (req, res) => {
   const company = req.user.company;
@@ -65,31 +57,20 @@ const getSettings = asyncHandler(async (req, res) => {
 const updateSettings = asyncHandler(async (req, res) => {
   const company = req.user.company;
   const body = { ...req.body };
-  // These are select:false and never sent back to the frontend, so a
-  // blank/missing value here means "leave it as is", not "clear it".
-  const SECRET_FIELDS = [
-    "razorpayKeySecret",
-    "cashfreeSecretKey",
-    "phonepeSaltKey",
-    "paytmMerchantKey",
-  ];
-  for (const field of SECRET_FIELDS) {
-    if (!body[field]) delete body[field];
+  for (const k of Object.keys(body)) if (LEGACY.test(k)) delete body[k];
+  if (body.upiId != null) {
+    body.upiId = String(body.upiId).trim();
+    if (body.upiId && !UPI_RE.test(body.upiId)) {
+      res.status(400);
+      throw new Error("Enter a valid UPI ID, like academy@okaxis");
+    }
   }
 
-  // Where parents' money goes (gateway keys, bank account, UPI QR) can only be changed by the academy owner —
+  // Where parents' money goes (UPI ID, bank account, UPI QR) can only be changed by the academy owner —
   // a manager must not be able to point fee payments at their own account.
   const MONEY_FIELDS = [
-    "paymentGateway",
-    "razorpayKeyId",
-    "razorpayKeySecret",
-    "cashfreeAppId",
-    "cashfreeSecretKey",
-    "phonepeMerchantId",
-    "phonepeSaltKey",
-    "phonepeSaltIndex",
-    "paytmMerchantId",
-    "paytmMerchantKey",
+    "upiId",
+    "upiName",
     "bankAccountName",
     "bankAccountNumber",
     "bankIFSC",
@@ -137,45 +118,6 @@ const updateSettings = asyncHandler(async (req, res) => {
   );
 
   res.json({ success: true, data: await withSecretFlags(setting) });
-});
-
-// Checks the academy's own Cashfree keys against Cashfree before a parent ever tries to pay: asking for an order
-// that cannot exist answers "order not found" when the keys are valid and 401 when they are not.
-const testGateway = asyncHandler(async (req, res) => {
-  const s = await Setting.findOne({ company: req.user.company }).select(
-    "paymentGateway cashfreeAppId +cashfreeSecretKey",
-  );
-  if (!s?.cashfreeAppId || !s?.cashfreeSecretKey) {
-    res.status(400);
-    throw new Error("Save your Cashfree App ID and Secret Key first.");
-  }
-  const base =
-    process.env.CASHFREE_ENV === "production"
-      ? "https://api.cashfree.com/pg"
-      : "https://sandbox.cashfree.com/pg";
-  let r;
-  try {
-    r = await fetch(`${base}/orders/nest_connection_check`, {
-      headers: {
-        "x-client-id": s.cashfreeAppId,
-        "x-client-secret": s.cashfreeSecretKey,
-        "x-api-version": "2023-08-01",
-      },
-    });
-  } catch {
-    res.status(502);
-    throw new Error("Could not reach Cashfree. Try again in a moment.");
-  }
-  if (r.status === 401 || r.status === 403) {
-    res.status(400);
-    throw new Error(
-      "Cashfree rejected these keys. Check the App ID, Secret Key and that they are production keys.",
-    );
-  }
-  res.json({
-    success: true,
-    message: "Cashfree connected. Parents can now pay online.",
-  });
 });
 
 const uploadCompanyLogo = (req, res) => {
@@ -247,7 +189,6 @@ module.exports = {
   uploadIdCardImage,
   getSettings,
   updateSettings,
-  testGateway,
   uploadCompanyLogo,
   uploadPaymentQr,
 };

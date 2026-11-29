@@ -1,5 +1,6 @@
 import { cropImage } from "@/components/ui/ImageCropper";
 import { useState, useEffect, useRef, useCallback } from "react";
+import SettlementPanel from "@/components/SettlementPanel";
 import nesthrlogo from "../../assets/nesthr.png";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { useAuth } from "@/contexts/AuthContext";
@@ -1616,207 +1617,34 @@ export default function SettingsPage() {
                     />
                   </div>
 
+                  <SettlementPanel isOwner={user?.role === "super_admin"} />
                   <div className="pt-4 mt-2 border-t-2 border-black">
                     <h3 className="text-sm font-bold uppercase mb-1">
-                      Payment Gateway (Auto-verify Payments)
+                      UPI ID (Online fee payments)
                     </h3>
                     <p className="text-xs text-muted-foreground mb-3">
-                      Connect your own gateway account so student and booking
-                      payments land directly in your bank account and get
-                      verified automatically — no manual UTR review needed. Pick
-                      whichever gateway you already have (or can sign up for
-                      fastest) and fill in its keys below.
+                      Parents pay fees straight to this UPI ID from GPay,
+                      PhonePe or Paytm. No gateway or KYC needed. Verify the
+                      payment once the money reaches you.
                     </p>
-
-                    <div className="mb-4 grid grid-cols-3 gap-2">
-                      {(
-                        [
-                          { key: "cashfree", label: "Cashfree" },
-                          { key: "phonepe", label: "PhonePe" },
-                          { key: "paytm", label: "Paytm" },
-                        ] as const
-                      ).map((g) => (
-                        <button
-                          key={g.key}
-                          type="button"
-                          onClick={() =>
-                            handleChange({
-                              target: { name: "paymentGateway", value: g.key },
-                            } as any)
-                          }
-                          className={cn(
-                            "border-2 border-black px-3 py-2 text-xs font-bold uppercase",
-                            (settings?.paymentGateway || "cashfree") === g.key
-                              ? "bg-[#024BAB] text-white"
-                              : "bg-white text-black",
-                          )}
-                        >
-                          {g.label}
-                        </button>
-                      ))}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <InputField
+                        label="UPI ID"
+                        icon={Hash}
+                        name="upiId"
+                        value={settings?.upiId || ""}
+                        placeholder="e.g. academy@okaxis"
+                        onChange={handleChange}
+                      />
+                      <InputField
+                        label="Name shown to parents"
+                        icon={Hash}
+                        name="upiName"
+                        value={settings?.upiName || ""}
+                        placeholder={settings?.companyName || "Academy name"}
+                        onChange={handleChange}
+                      />
                     </div>
-
-                    {(settings?.paymentGateway || "cashfree") === "cashfree" && (
-                      <>
-                        <p className="text-xs text-muted-foreground mb-3">
-                          Create a free account at{" "}
-                          <a
-                            href="https://merchant.cashfree.com/merchants/signup"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="underline font-medium"
-                          >
-                            merchant.cashfree.com
-                          </a>
-                          , then copy the App ID and Secret Key from Developers
-                          → API Keys.
-                        </p>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          <InputField
-                            label="Cashfree App ID"
-                            icon={Hash}
-                            name="cashfreeAppId"
-                            value={settings?.cashfreeAppId || ""}
-                            placeholder="e.g. TEST12345abcdef"
-                            onChange={handleChange}
-                          />
-                          <InputField
-                            label="Cashfree Secret Key"
-                            icon={CreditCard}
-                            type="password"
-                            name="cashfreeSecretKey"
-                            value={settings?.cashfreeSecretKey || ""}
-                            placeholder={
-                              settings?.cashfreeAppId
-                                ? "Connected — leave blank to keep unchanged"
-                                : "Paste your Secret Key"
-                            }
-                            onChange={handleChange}
-                          />
-                        </div>
-                        <div className="mt-3 flex items-center gap-3">
-                          <button
-                            type="button"
-                            disabled={testingGateway}
-                            onClick={async () => {
-                              setTestingGateway(true);
-                              try {
-                                await settingsAPI.update(settings);
-                                const r = await settingsAPI.testGateway();
-                                toast({ title: r.message || "Connected" });
-                              } catch (e: any) {
-                                toast({
-                                  title: "Could not connect",
-                                  description: e?.message,
-                                  variant: "destructive",
-                                });
-                              } finally {
-                                setTestingGateway(false);
-                              }
-                            }}
-                            className="border-2 border-black px-3 py-2 text-xs font-bold uppercase bg-white disabled:opacity-50"
-                          >
-                            {testingGateway ? "Checking…" : "Save & test connection"}
-                          </button>
-                          {settings?.gatewaySecretsSet?.cashfree && (
-                            <span className="text-xs font-bold text-green-700">
-                              Keys saved
-                            </span>
-                          )}
-                        </div>
-                      </>
-                    )}
-
-                    {settings?.paymentGateway === "phonepe" && (
-                      <>
-                        <p className="text-xs text-muted-foreground mb-3">
-                          Apply for a PhonePe Payment Gateway merchant account
-                          at{" "}
-                          <a
-                            href="https://business.phonepe.com/payment-gateway"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="underline font-medium"
-                          >
-                            business.phonepe.com
-                          </a>{" "}
-                          — approval isn't instant like the others. Copy the
-                          Merchant ID and Salt Key from your dashboard.
-                        </p>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          <InputField
-                            label="PhonePe Merchant ID"
-                            icon={Hash}
-                            name="phonepeMerchantId"
-                            value={settings?.phonepeMerchantId || ""}
-                            placeholder="e.g. PGTESTPAYUAT"
-                            onChange={handleChange}
-                          />
-                          <InputField
-                            label="PhonePe Salt Key"
-                            icon={CreditCard}
-                            type="password"
-                            name="phonepeSaltKey"
-                            value={settings?.phonepeSaltKey || ""}
-                            placeholder={
-                              settings?.phonepeMerchantId
-                                ? "Connected — leave blank to keep unchanged"
-                                : "Paste your Salt Key"
-                            }
-                            onChange={handleChange}
-                          />
-                          <InputField
-                            label="Salt Index"
-                            icon={Hash}
-                            name="phonepeSaltIndex"
-                            value={settings?.phonepeSaltIndex || "1"}
-                            placeholder="1"
-                            onChange={handleChange}
-                          />
-                        </div>
-                      </>
-                    )}
-
-                    {settings?.paymentGateway === "paytm" && (
-                      <>
-                        <p className="text-xs text-muted-foreground mb-3">
-                          Apply for a Paytm Payment Gateway merchant account at{" "}
-                          <a
-                            href="https://business.paytm.com/payment-gateway"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="underline font-medium"
-                          >
-                            business.paytm.com
-                          </a>
-                          . Copy the Merchant ID (MID) and Merchant Key from
-                          your dashboard.
-                        </p>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          <InputField
-                            label="Paytm Merchant ID (MID)"
-                            icon={Hash}
-                            name="paytmMerchantId"
-                            value={settings?.paytmMerchantId || ""}
-                            placeholder="e.g. abcDEF12345"
-                            onChange={handleChange}
-                          />
-                          <InputField
-                            label="Paytm Merchant Key"
-                            icon={CreditCard}
-                            type="password"
-                            name="paytmMerchantKey"
-                            value={settings?.paytmMerchantKey || ""}
-                            placeholder={
-                              settings?.paytmMerchantId
-                                ? "Connected — leave blank to keep unchanged"
-                                : "Paste your Merchant Key"
-                            }
-                            onChange={handleChange}
-                          />
-                        </div>
-                      </>
-                    )}
                   </div>
                 </div>
               )}

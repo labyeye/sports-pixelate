@@ -10,10 +10,7 @@ import {
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
-import {
-  loadCashfreeScript,
-  redirectToGatewayCheckout,
-} from "@/lib/paymentGateway";
+import UpiPay from "@/components/UpiPay";
 import {
   CalendarClock,
   Plus,
@@ -32,12 +29,6 @@ import {
 } from "lucide-react";
 import { confirmDialog } from "@/lib/confirmDialog";
 import { BookingsInsights } from "@/components/insights/PageInsightBlocks";
-
-declare global {
-  interface Window {
-    Razorpay: any;
-  }
-}
 
 interface Booking {
   _id: string;
@@ -277,45 +268,15 @@ export default function BookingsPage() {
     setSaving(true);
     try {
       const res = await bookingAPI.create({ ...form, items: gear });
-      if (res.payment) {
-        const payment = res.payment;
-
-        if (payment.checkoutMode === "redirect") {
-          redirectToGatewayCheckout(payment);
-          return;
-        }
-
-        if (payment.gateway === "cashfree") {
-          const loaded = await loadCashfreeScript();
-          if (!loaded) throw new Error("Failed to load Cashfree checkout.");
-          const cashfree = await (window as any).Cashfree({
-            mode: payment.mode || (import.meta.env.PROD ? "production" : "sandbox"),
-          });
-          await new Promise<void>((resolve, reject) => {
-            cashfree
-              .checkout({
-                paymentSessionId: payment.paymentSessionId,
-                redirectTarget: "_modal",
-              })
-              .then(async (result: any) => {
-                if (result.error) {
-                  reject(new Error("Payment cancelled"));
-                  return;
-                }
-                try {
-                  await bookingAPI.verifyPayment({
-                    bookingId: res.data._id,
-                    orderId: payment.orderId,
-                  });
-                  resolve();
-                } catch (err: unknown) {
-                  reject(err);
-                }
-              });
-          });
-        } else {
-          throw new Error("This payment method is not supported. Please pay at the academy.");
-        }
+      if (res.payment?.amount > 0) {
+        toast({
+          title: "Booking confirmed",
+          description: `Fee ₹${res.payment.amount}: pay by UPI or at the club.`,
+        });
+        if (res.payment.upiUri) setUpiPay(res.payment);
+        resetForm();
+        load();
+        return;
       }
       toast({ title: "Booking confirmed" });
       resetForm();
@@ -330,6 +291,18 @@ export default function BookingsPage() {
       }
     } finally {
       setSaving(false);
+    }
+  };
+
+  const [upiPay, setUpiPay] = useState<any>(null);
+  const handleMarkPaid = async (id: string) => {
+    if (!(await confirmDialog("Mark this booking fee as received?"))) return;
+    try {
+      await bookingAPI.markPaid(id);
+      toast({ title: "Marked as paid" });
+      load();
+    } catch (e: unknown) {
+      toast({ title: "Error", description: getErrorMessage(e), variant: "destructive" });
     }
   };
 
@@ -752,6 +725,14 @@ export default function BookingsPage() {
                         <RotateCcw className="w-3.5 h-3.5" /> Record Return
                       </button>
                     )}
+                  {!isParent && b.paymentStatus === "pending" && b.status !== "cancelled" && (
+                    <button
+                      onClick={() => handleMarkPaid(b._id)}
+                      className="w-full mt-2 border-2 border-black bg-[#00C48C] py-2 text-xs font-bold text-black"
+                    >
+                      Mark Fee Paid
+                    </button>
+                  )}
                   {b.status === "confirmed" && (
                     <button
                       onClick={() => handleCancel(b._id)}
@@ -849,6 +830,14 @@ export default function BookingsPage() {
                                 <RotateCcw className="w-3 h-3" /> Record Return
                               </button>
                             )}
+                          {!isParent && b.paymentStatus === "pending" && b.status !== "cancelled" && (
+                            <button
+                              onClick={() => handleMarkPaid(b._id)}
+                              className="border-2 border-black bg-[#00C48C] px-2 py-1 text-xs font-bold text-black"
+                            >
+                              Mark Paid
+                            </button>
+                          )}
                           {b.status === "confirmed" && (
                             <button
                               onClick={() => handleCancel(b._id)}
@@ -881,6 +870,20 @@ export default function BookingsPage() {
             </div>
           )}
         </>
+      )}
+      {upiPay && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white border-2 border-black p-6 w-full max-w-sm">
+            <h3 className="font-bold text-lg mb-4">Pay ₹{upiPay.amount}</h3>
+            <UpiPay uri={upiPay.upiUri} upiId={upiPay.upiId} />
+            <button
+              onClick={() => setUpiPay(null)}
+              className="w-full mt-3 border-2 border-black py-2 text-sm font-bold"
+            >
+              Close
+            </button>
+          </div>
+        </div>
       )}
     </AppLayout>
   );

@@ -7,6 +7,7 @@ import {
   StyleSheet,
   Alert,
   TouchableOpacity,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { launchImageLibrary, Asset } from 'react-native-image-picker';
@@ -35,8 +36,8 @@ export default function QrRenewalScreen({ route, navigation }: any) {
 
   const [qrUrl, setQrUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [method, setMethod] = useState<'online' | 'qr' | 'cash'>('online');
-  const [payingOnline, setPayingOnline] = useState(false);
+  const [method, setMethod] = useState<'qr' | 'cash'>('qr');
+  const [upi, setUpi] = useState<{ id: string; name: string } | null>(null);
   const [referenceNumber, setReferenceNumber] = useState('');
   const [transactionNumber, setTransactionNumber] = useState('');
   const [amountToPay, setAmountToPay] = useState(String(remaining));
@@ -52,7 +53,9 @@ export default function QrRenewalScreen({ route, navigation }: any) {
 
   const load = useCallback(async () => {
     const res: any = await settingsAPI.get();
-    setQrUrl(res.data?.paymentQrUrl || null);
+    const sd = res.data;
+    setQrUrl(sd?.paymentQrUrl || null);
+    setUpi(sd?.upiId ? { id: sd.upiId, name: sd.upiName || sd.companyName || '' } : null);
   }, []);
 
   useEffect(() => {
@@ -66,31 +69,31 @@ export default function QrRenewalScreen({ route, navigation }: any) {
       ? navigation.goBack()
       : navigation.reset({ index: 0, routes: [{ name: 'Subscriptions' }] });
 
-  const handlePayOnline = async () => {
-    setPayingOnline(true);
-    try {
-      const order: any = await subscriptionAPI.createOrder({
-        studentId: subscription.student._id,
-        planId: subscription.plan._id,
-        billingCycle: subscription.billingCycle,
-      });
-      const data = order.data || order;
+  // UPI app opens with the academy's UPI ID and amount filled in; the parent then submits the UTR below.
+  const [onlineUrl, setOnlineUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (subscription?._id)
+      subscriptionAPI
+        .payLink(subscription._id)
+        .then((r: any) => setOnlineUrl(r?.data?.url || null))
+        .catch(() => {});
+  }, [subscription?._id]);
 
-      // Cashfree (hosted checkout page) and PhonePe/Paytm (redirect-based) open in a WebView, which verifies
-      // once it lands back on our /payment-return URL.
-      navigation.navigate('PaymentWebView', { order: data });
-    } catch (e: unknown) {
-      Alert.alert(
-        'Payment failed',
-        (e as Error)?.message || 'Please try again.',
-      );
-    } finally {
-      setPayingOnline(false);
+  const openUpiApp = async () => {
+    if (!upi) return;
+    const uri =
+      'upi://pay?pa=' + encodeURIComponent(upi.id) +
+      '&pn=' + encodeURIComponent(upi.name) +
+      '&am=' + Number(amountToPay || remaining).toFixed(2) +
+      '&cu=INR';
+    try {
+      await Linking.openURL(uri);
+    } catch {
+      Alert.alert('No UPI app found', `Pay to UPI ID ${upi.id} instead.`);
     }
   };
 
   const handleSubmit = async () => {
-    if (method === 'online') return;
     const amount = Number(amountToPay);
     if (!amount || amount <= 0) {
       Alert.alert('Amount required', 'Enter a valid amount to pay.');
@@ -104,22 +107,8 @@ export default function QrRenewalScreen({ route, navigation }: any) {
       return;
     }
     if (method === 'qr') {
-      if (!referenceNumber.trim()) {
-        Alert.alert('UTR required', 'Enter the UTR number from your payment.');
-        return;
-      }
-      if (!transactionNumber.trim()) {
-        Alert.alert(
-          'Transaction number required',
-          'Enter the transaction number from your payment.',
-        );
-        return;
-      }
-      if (!screenshot?.uri) {
-        Alert.alert(
-          'Screenshot required',
-          'Upload a screenshot of the payment.',
-        );
+      if (referenceNumber.replace(/\s/g, '').length !== 12) {
+        Alert.alert('UTR required', 'Enter the 12-digit UTR number from your UPI app.');
         return;
       }
     }
@@ -155,7 +144,12 @@ export default function QrRenewalScreen({ route, navigation }: any) {
           screenshot: screenshotFile,
         });
       }
-      Alert.alert('Submitted', 'Waiting for the club to verify your payment.', [
+      Alert.alert(
+        method === 'qr' ? 'Payment recorded' : 'Submitted',
+        method === 'qr'
+          ? 'Thank you! The receipt is on its way.'
+          : 'Waiting for the club to confirm the cash.',
+        [
         {
           text: 'OK',
           onPress: () =>
@@ -187,6 +181,17 @@ export default function QrRenewalScreen({ route, navigation }: any) {
           For {subscription.student?.firstName} {subscription.student?.lastName}
         </Text>
 
+        {onlineUrl && (
+          <Card>
+            <Button
+              title={`Pay ${formatCurrency(remaining)} online`}
+              onPress={() => Linking.openURL(onlineUrl)}
+            />
+            <Text style={styles.instructions}>
+              UPI, card or netbanking. Marked paid automatically, nothing else to fill.
+            </Text>
+          </Card>
+        )}
         <Card>
           <View style={styles.amountRow}>
             <Text style={styles.amountLabel}>
@@ -201,15 +206,15 @@ export default function QrRenewalScreen({ route, navigation }: any) {
             </Text>
           )}
 
-          {method === 'online' && (
-            <Text style={styles.instructions}>
-              Pay {formatCurrency(remaining)} securely via UPI, card, or
-              netbanking. Your subscription activates instantly — no waiting for
-              the club to verify.
-            </Text>
+          {method === 'qr' && upi && (
+            <>
+              <Button title="Pay with UPI app" onPress={openUpiApp} />
+              <Text style={styles.instructions}>
+                UPI ID {upi.id}. After paying, enter the UTR and upload the screenshot below.
+              </Text>
+            </>
           )}
-
-          {method === 'qr' &&
+          {method === 'qr' && !upi &&
             (qrUrl ? (
               <>
                 <Image
@@ -233,22 +238,6 @@ export default function QrRenewalScreen({ route, navigation }: any) {
 
         <Card>
           <View style={styles.methodRow}>
-            <TouchableOpacity
-              style={[
-                styles.methodBtn,
-                method === 'online' && styles.methodBtnActive,
-              ]}
-              onPress={() => setMethod('online')}
-            >
-              <Text
-                style={[
-                  styles.methodBtnText,
-                  method === 'online' && styles.methodBtnTextActive,
-                ]}
-              >
-                Pay Online
-              </Text>
-            </TouchableOpacity>
             <TouchableOpacity
               style={[
                 styles.methodBtn,
@@ -288,7 +277,7 @@ export default function QrRenewalScreen({ route, navigation }: any) {
               verify it once they've received the cash.
             </Text>
           )}
-          {method !== 'online' && (
+          {(
             <TextField
               label="Amount to Pay"
               value={amountToPay}
@@ -316,7 +305,7 @@ export default function QrRenewalScreen({ route, navigation }: any) {
                 placeholder="e.g. TXN20250117001"
                 required
               />
-              <Text style={styles.fieldLabel}>Payment Screenshot *</Text>
+              <Text style={styles.fieldLabel}>Payment Screenshot (optional)</Text>
               <TouchableOpacity
                 style={styles.uploadBtn}
                 onPress={pickScreenshot}
@@ -337,19 +326,11 @@ export default function QrRenewalScreen({ route, navigation }: any) {
             </>
           )}
           <View style={{ height: 14 }} />
-          {method === 'online' ? (
-            <Button
-              title={`Pay ${formatCurrency(remaining)} Now`}
-              onPress={handlePayOnline}
-              loading={payingOnline}
-            />
-          ) : (
-            <Button
-              title="Submit"
-              onPress={handleSubmit}
-              loading={submitting}
-            />
-          )}
+          <Button
+            title="Submit"
+            onPress={handleSubmit}
+            loading={submitting}
+          />
         </Card>
       </ScrollView>
     </SafeAreaView>

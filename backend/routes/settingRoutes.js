@@ -3,7 +3,6 @@ const router = express.Router();
 const {
   getSettings,
   updateSettings,
-  testGateway,
   uploadCompanyLogo,
   uploadPaymentQr,
   uploadIdCardImage,
@@ -17,16 +16,31 @@ const {
 
 router.use(protect);
 
+// Runs an async handler; errors carrying statusCode (services/feeCollect.js) keep their HTTP status.
+const run = (fn) => (req, res, next) =>
+  Promise.resolve(fn(req, res)).catch((e) => {
+    if (e.statusCode) res.status(e.statusCode);
+    next(e);
+  });
+// Get paid online: the academy's bank account for Cashfree settlements (owner only).
+const fee = require("../services/feeCollect");
+router.get(
+  "/settlement",
+  authorize("super_admin", "admin", "hr_manager"),
+  run(async (req, res) => res.json({ success: true, data: await fee.getSettlement(req.user.company) })),
+);
+router.post(
+  "/settlement",
+  authorize("super_admin"),
+  run(async (req, res) =>
+    res.json({ success: true, data: await fee.saveSettlement(req.user.company, req.body) }),
+  ),
+);
+
 router
   .route("/")
   .get(getSettings)
   .put(authorize("super_admin", "admin", "hr_manager"), updateSettings);
-
-router.post(
-  "/test-gateway",
-  authorize("super_admin"),
-  testGateway,
-);
 
 router.post(
   "/logo",

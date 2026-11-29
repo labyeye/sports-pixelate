@@ -574,7 +574,6 @@ export const settingsAPI = {
   get: () => request('/settings'),
   update: (settings: any) =>
     request('/settings', { method: 'PUT', body: JSON.stringify(settings) }),
-  testGateway: () => request('/settings/test-gateway', { method: 'POST' }),
   uploadLogo: (logo: RNFile) => upload('/settings/logo', toFormData({ logo })),
   uploadPaymentQr: (qrCode: RNFile) =>
     upload('/settings/payment-qr', toFormData({ qrCode })),
@@ -1109,24 +1108,11 @@ export const eventAPI = {
 };
 
 export const subscriptionAPI = {
+  payLink: (id: string) => request(`/subscriptions/${id}/pay-link`),
   getAll: (params?: Record<string, string>) => {
     const q = params ? '?' + new URLSearchParams(params).toString() : '';
     return request(`/subscriptions${q}`);
   },
-  createOrder: (body: {
-    studentId: string;
-    planId: string;
-    billingCycle?: string;
-  }) =>
-    request('/subscriptions/create-order', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-  verifyPayment: (body: object) =>
-    request('/subscriptions/verify-payment', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
   // Owner/staff assigns a plan to a student (e.g. from the student form) —
   // creates a pending subscription with no payment attached yet.
   assign: (body: {
@@ -1477,10 +1463,10 @@ export const bookingAPI = {
   },
   create: (body: object) =>
     request('/bookings', { method: 'POST', body: JSON.stringify(body) }),
-  verifyPayment: (body: object) =>
-    request('/bookings/verify-payment', {
+  markPaid: (id: string, reference?: string) =>
+    request(`/bookings/${id}/mark-paid`, {
       method: 'POST',
-      body: JSON.stringify(body),
+      body: JSON.stringify({ reference }),
     }),
   cancel: (id: string) => request(`/bookings/${id}/cancel`, { method: 'POST' }),
   returnItems: (id: string, itemIds?: string[]) =>

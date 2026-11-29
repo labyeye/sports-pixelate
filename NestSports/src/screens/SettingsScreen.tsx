@@ -95,7 +95,6 @@ const SINGLE_PUNCH_ACTIONS = ['half_day', 'present', 'absent'] as const;
 const DASHBOARD_TYPES = ['Normal', 'Advanced', 'Compact'] as const;
 const TIME_FORMATS = ['12', '24'] as const;
 const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED'] as const;
-const PAYMENT_GATEWAYS = ['cashfree', 'phonepe', 'paytm'] as const;
 
 const GST_REGEX = /^\d{2}[A-Z]{5}\d{4}[A-Z]{1}[A-Z\d]{1}Z[A-Z\d]{1}$/;
 const IFSC_REGEX = /^[A-Z]{4}0[A-Z0-9]{6}$/;
@@ -597,119 +596,21 @@ export default function SettingsScreen() {
             />
 
             <SectionTitle
-              title="Payment Gateway (Auto-verify Payments)"
-              sub="Connect your own gateway account so student and booking payments land in your bank account and get verified automatically — no manual UTR review."
+              title="UPI ID (Online fee payments)"
+              sub="Parents pay fees straight to this UPI ID from GPay, PhonePe or Paytm. No gateway or KYC needed."
             />
-            <ChipSelect
-              label="Gateway"
-              options={PAYMENT_GATEWAYS}
-              value={settings?.paymentGateway || 'cashfree'}
-              onChange={v => set({ paymentGateway: v })}
-              labels={{
-                cashfree: 'Cashfree',
-                phonepe: 'PhonePe',
-                paytm: 'Paytm',
-              }}
+            <TextField
+              label="UPI ID"
+              value={settings?.upiId || ''}
+              onChangeText={v => set({ upiId: v.trim() })}
+              placeholder="academy@okaxis"
             />
-
-            {(settings?.paymentGateway || 'cashfree') === 'cashfree' && (
-              <>
-                <TextField
-                  label="Cashfree App ID"
-                  icon={Hash}
-                  value={settings?.cashfreeAppId || ''}
-                  onChangeText={v => set({ cashfreeAppId: v.trim() })}
-                  placeholder="e.g. TEST12345abcdef"
-                />
-                <TextField
-                  label="Cashfree Secret Key"
-                  icon={CreditCard}
-                  secureTextEntry
-                  value={settings?.cashfreeSecretKey || ''}
-                  onChangeText={v => set({ cashfreeSecretKey: v.trim() })}
-                  placeholder={
-                    settings?.cashfreeAppId
-                      ? 'Connected — leave blank to keep unchanged'
-                      : 'Paste your Secret Key'
-                  }
-                />
-                <Button
-                  title={testingGateway ? 'Checking…' : 'Save & test connection'}
-                  variant="outline"
-                  loading={testingGateway}
-                  onPress={async () => {
-                    setTestingGateway(true);
-                    try {
-                      await settingsAPI.update(settings);
-                      const r: any = await settingsAPI.testGateway();
-                      Alert.alert('Connected', r?.message || 'Cashfree connected');
-                    } catch (e: unknown) {
-                      Alert.alert(
-                        'Could not connect',
-                        (e as Error)?.message || 'Please check your keys.',
-                      );
-                    } finally {
-                      setTestingGateway(false);
-                    }
-                  }}
-                />
-              </>
-            )}
-
-            {settings?.paymentGateway === 'phonepe' && (
-              <>
-                <TextField
-                  label="PhonePe Merchant ID"
-                  icon={Hash}
-                  value={settings?.phonepeMerchantId || ''}
-                  onChangeText={v => set({ phonepeMerchantId: v.trim() })}
-                  placeholder="e.g. PGTESTPAYUAT"
-                />
-                <TextField
-                  label="PhonePe Salt Key"
-                  icon={CreditCard}
-                  secureTextEntry
-                  value={settings?.phonepeSaltKey || ''}
-                  onChangeText={v => set({ phonepeSaltKey: v.trim() })}
-                  placeholder={
-                    settings?.phonepeMerchantId
-                      ? 'Connected — leave blank to keep unchanged'
-                      : 'Paste your Salt Key'
-                  }
-                />
-                <TextField
-                  label="Salt Index"
-                  icon={Hash}
-                  value={settings?.phonepeSaltIndex || '1'}
-                  onChangeText={v => set({ phonepeSaltIndex: v.trim() })}
-                  placeholder="1"
-                />
-              </>
-            )}
-
-            {settings?.paymentGateway === 'paytm' && (
-              <>
-                <TextField
-                  label="Paytm Merchant ID (MID)"
-                  icon={Hash}
-                  value={settings?.paytmMerchantId || ''}
-                  onChangeText={v => set({ paytmMerchantId: v.trim() })}
-                  placeholder="e.g. abcDEF12345"
-                />
-                <TextField
-                  label="Paytm Merchant Key"
-                  icon={CreditCard}
-                  secureTextEntry
-                  value={settings?.paytmMerchantKey || ''}
-                  onChangeText={v => set({ paytmMerchantKey: v.trim() })}
-                  placeholder={
-                    settings?.paytmMerchantId
-                      ? 'Connected — leave blank to keep unchanged'
-                      : 'Paste your Merchant Key'
-                  }
-                />
-              </>
-            )}
+            <TextField
+              label="Name shown to parents"
+              value={settings?.upiName || ''}
+              onChangeText={v => set({ upiName: v })}
+              placeholder={settings?.companyName || 'Academy name'}
+            />
           </Card>
         )}
 

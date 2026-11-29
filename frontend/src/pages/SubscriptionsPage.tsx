@@ -12,10 +12,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { StatCard } from "@/components/ui/StatCard";
 import { cn, getErrorMessage } from "@/lib/utils";
-import {
-  loadCashfreeScript,
-  redirectToGatewayCheckout,
-} from "@/lib/paymentGateway";
+import UpiPay from "@/components/UpiPay";
 import {
   ImportExportModal,
   type ImportHeader,
@@ -78,21 +75,16 @@ const SUBSCRIPTION_IMPORT_HEADERS: ImportHeader[] = [
     key: "paymentMethod",
     label: "Payment Method",
     required: false,
-    example: "razorpay",
+    example: "cash",
   },
 ];
-
-declare global {
-  interface Window {
-    Razorpay: any;
-  }
-}
 
 interface PaymentEntry {
   _id: string;
   amount: number;
   method: "qr" | "razorpay" | "cash";
   utrNumber?: string;
+  autoVerified?: boolean;
   transactionNumber?: string;
   screenshot?: string;
   status: "pending" | "verified" | "rejected";
@@ -163,7 +155,6 @@ export default function SubscriptionsPage() {
   const [plans, setPlans] = useState<any[]>([]);
   const [children, setChildren] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
-  const [subscribing, setSubscribing] = useState<string | null>(null);
 
   const [selectedChild, setSelectedChild] = useState("");
   const [selectedPlan, setSelectedPlan] = useState("");
@@ -172,6 +163,7 @@ export default function SubscriptionsPage() {
   );
 
   const [paymentQrUrl, setPaymentQrUrl] = useState("");
+  const [upi, setUpi] = useState<{ id: string; name: string } | null>(null);
   const [showQrModal, setShowQrModal] = useState(false);
   // Set when "Pay Remaining" is clicked on an existing subscription with a
   // balance due — routes the submission to the top-up endpoint instead of
@@ -257,7 +249,9 @@ export default function SubscriptionsPage() {
         setChildren(studRes.data);
         if (studRes.data[0]) setSelectedChild(studRes.data[0]._id);
         const settingsRes = await settingsAPI.get();
-        const qrPath = settingsRes.data?.paymentQrUrl;
+        const sd = settingsRes.data;
+        setUpi(sd?.upiId ? { id: sd.upiId, name: sd.upiName || sd.companyName || "" } : null);
+        const qrPath = sd?.paymentQrUrl;
         setPaymentQrUrl(
           qrPath
             ? `${import.meta.env.VITE_API_URL?.replace(/\/api$/, "")}${qrPath}`
@@ -298,107 +292,6 @@ export default function SubscriptionsPage() {
     load();
   }, [load]);
 
-  const payOnline = async (
-    studentId: string,
-    planId: string,
-    cycle: "monthly" | "yearly",
-  ) => {
-    const res = await subscriptionAPI.createOrder({
-      studentId,
-      planId,
-      billingCycle: cycle,
-    });
-    const order = res.data;
-
-    if (order.checkoutMode === "redirect") {
-      // Leaves the page — /payment-return picks up after the gateway sends
-      // the browser back and confirms with a status-check poll.
-      redirectToGatewayCheckout(order);
-      return;
-    }
-
-    if (order.gateway === "cashfree") {
-      const loaded = await loadCashfreeScript();
-      if (!loaded)
-        throw new Error(
-          "Failed to load Cashfree checkout. Check your connection.",
-        );
-      const cashfree = await (window as any).Cashfree({
-        mode: order.mode || (import.meta.env.PROD ? "production" : "sandbox"),
-      });
-      await new Promise<void>((resolve, reject) => {
-        cashfree
-          .checkout({
-            paymentSessionId: order.paymentSessionId,
-            redirectTarget: "_modal",
-          })
-          .then(async (result: any) => {
-            if (result.error) {
-              reject(new Error("Payment cancelled"));
-              return;
-            }
-            try {
-              await subscriptionAPI.verifyPayment({ orderId: order.orderId });
-              toast({
-                title: "Subscribed!",
-                description: "Payment successful.",
-              });
-              resolve();
-            } catch (err: unknown) {
-              reject(err);
-            }
-          });
-      });
-      return;
-    }
-
-    throw new Error("This payment method is not supported. Please pay at the academy.");
-  };
-
-  const handleSubscribe = async () => {
-    if (!selectedChild || !selectedPlan) {
-      toast({ title: "Select a child and a plan", variant: "destructive" });
-      return;
-    }
-    setSubscribing(selectedPlan);
-    try {
-      await payOnline(selectedChild, selectedPlan, billingCycle);
-      load();
-    } catch (e: unknown) {
-      if (getErrorMessage(e) !== "Payment cancelled") {
-        toast({
-          title: "Payment failed",
-          description: getErrorMessage(e),
-          variant: "destructive",
-        });
-      }
-    } finally {
-      setSubscribing(null);
-    }
-  };
-
-  const handlePayRemainingOnline = async (s: Subscription) => {
-    setSubscribing(s._id);
-    try {
-      await payOnline(
-        s.student._id,
-        s.plan._id,
-        s.billingCycle as "monthly" | "yearly",
-      );
-      load();
-    } catch (e: unknown) {
-      if (getErrorMessage(e) !== "Payment cancelled") {
-        toast({
-          title: "Payment failed",
-          description: getErrorMessage(e),
-          variant: "destructive",
-        });
-      }
-    } finally {
-      setSubscribing(null);
-    }
-  };
-
   const handleSubmitQrPayment = async () => {
     const isTopUp = !!qrTopUpSub;
     if (!isTopUp && (!selectedChild || !selectedPlan)) {
@@ -411,23 +304,9 @@ export default function SubscriptionsPage() {
       return;
     }
     if (qrMethod === "qr") {
-      if (!qrReferenceNumber.trim()) {
+      if (qrReferenceNumber.replace(/\s/g, "").length !== 12) {
         toast({
-          title: "Enter the UTR number",
-          variant: "destructive",
-        });
-        return;
-      }
-      if (!qrTransactionNumber.trim()) {
-        toast({
-          title: "Enter the transaction number",
-          variant: "destructive",
-        });
-        return;
-      }
-      if (!qrScreenshot) {
-        toast({
-          title: "Upload a screenshot of the payment",
+          title: "Enter the 12-digit UTR number from your UPI app",
           variant: "destructive",
         });
         return;
@@ -456,8 +335,11 @@ export default function SubscriptionsPage() {
         });
       }
       toast({
-        title: "Submitted",
-        description: "Waiting for the club to verify your payment.",
+        title: qrMethod === "qr" ? "Payment recorded" : "Submitted",
+        description:
+          qrMethod === "qr"
+            ? "Thank you! The receipt is on its way."
+            : "Waiting for the club to confirm the cash.",
       });
       setShowQrModal(false);
       setQrTopUpSub(null);
@@ -501,6 +383,19 @@ export default function SubscriptionsPage() {
       });
     } finally {
       setReviewing(false);
+    }
+  };
+
+// UPI recorded from the parent's UTR but the money never reached the academy: take it back.
+  const handleNotReceived = async (subId: string, p: PaymentEntry) => {
+    if (!(await confirmDialog(`UTR ${p.utrNumber}: ₹${p.amount} not received? It will be taken off this plan.`)))
+      return;
+    try {
+      await subscriptionAPI.rejectQrPayment(subId, p._id, "Money not received");
+      toast({ title: "Payment removed", description: "The parent has been told to pay again." });
+      load();
+    } catch (e: unknown) {
+      toast({ title: "Error", description: getErrorMessage(e), variant: "destructive" });
     }
   };
 
@@ -840,19 +735,7 @@ export default function SubscriptionsPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-3">
-            <button
-              onClick={handleSubscribe}
-              disabled={!!subscribing}
-              className="flex items-center gap-2 bg-[#024BAB] text-white border-2 border-black px-4 py-2 font-bold text-sm uppercase disabled:opacity-60"
-            >
-              {subscribing ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Wallet className="w-4 h-4" />
-              )}
-              Pay & Subscribe
-            </button>
-            {paymentQrUrl && (
+            {(paymentQrUrl || upi) && (
               <button
                 onClick={() => {
                   setQrTopUpSub(null);
@@ -922,13 +805,25 @@ export default function SubscriptionsPage() {
               <>
                 <p className="text-sm text-muted-foreground mb-3">
                   Scan the QR code below, complete the payment, then submit the
-                  UPI reference number along with a screenshot of the payment.
+                  12-digit UTR from your UPI app. It is recorded right away.
                 </p>
-                <img
-                  src={paymentQrUrl}
-                  alt="Payment QR"
-                  className="w-48 h-48 object-contain border-2 border-black mx-auto mb-4"
-                />
+                <div className="mb-4">
+                  <UpiPay
+                    uri={
+                      upi && Number(qrAmount) > 0
+                        ? "upi://pay?" +
+                          new URLSearchParams({
+                            pa: upi.id,
+                            pn: upi.name,
+                            am: Number(qrAmount).toFixed(2),
+                            cu: "INR",
+                          }).toString()
+                        : null
+                    }
+                    upiId={upi?.id}
+                    qrUrl={paymentQrUrl || null}
+                  />
+                </div>
               </>
             ) : (
               <p className="text-sm text-muted-foreground mb-3">
@@ -1522,6 +1417,18 @@ export default function SubscriptionsPage() {
                                       </button>
                                     )}
                                   {!isParent &&
+                                    s.payments
+                                      ?.filter((p) => p.status === "verified" && p.autoVerified)
+                                      .map((p) => (
+                                        <button
+                                          key={"nr" + p._id}
+                                          onClick={() => handleNotReceived(s._id, p)}
+                                          className="text-xs font-bold text-red-600 hover:underline"
+                                        >
+                                          UPI ₹{p.amount} (UTR {p.utrNumber}) not received?
+                                        </button>
+                                      ))}
+                                  {!isParent &&
                                     s.status !== "cancelled" &&
                                     (s.amountPaid || 0) < s.amount &&
                                     !s.payments?.some(
@@ -1544,14 +1451,18 @@ export default function SubscriptionsPage() {
                                     (s.amountPaid || 0) < s.amount && (
                                       <>
                                         <button
-                                          onClick={() =>
-                                            handlePayRemainingOnline(s)
-                                          }
-                                          disabled={subscribing === s._id}
-                                          className="flex items-center gap-1 text-xs font-bold text-[#00C48C] hover:underline disabled:opacity-60"
+                                          onClick={async () => {
+                                            try {
+                                              const r: any = await subscriptionAPI.payLink(s._id);
+                                              if (r.data?.url) window.location.href = r.data.url;
+                                              else openPayRemaining(s);
+                                            } catch (e: unknown) {
+                                              toast({ title: "Error", description: getErrorMessage(e), variant: "destructive" });
+                                            }
+                                          }}
+                                          className="flex items-center gap-1 text-xs font-bold text-[#00A070] hover:underline"
                                         >
-                                          <Wallet className="w-3.5 h-3.5" />
-                                          Pay Online
+                                          <Wallet className="w-3.5 h-3.5" /> Pay Online
                                         </button>
                                         <button
                                           onClick={() => openPayRemaining(s)}

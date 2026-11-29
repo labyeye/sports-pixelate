@@ -610,6 +610,9 @@ export const performanceAPI = {
 };
 
 export const settingsAPI = {
+  getSettlement: () => request("/settings/settlement"),
+  saveSettlement: (body: object) =>
+    request("/settings/settlement", { method: "POST", body: JSON.stringify(body) }),
   uploadIdCardImage: (file: File) => {
     const token = getToken();
     const form = new FormData();
@@ -625,10 +628,6 @@ export const settingsAPI = {
     });
   },
   get: () => request<{ success: boolean; data: any }>("/settings"),
-  testGateway: () =>
-    request<{ success: boolean; message: string }>("/settings/test-gateway", {
-      method: "POST",
-    }),
   update: (settings: any) =>
     request<{ success: boolean; data: any }>("/settings", {
       method: "PUT",
@@ -1485,20 +1484,15 @@ export const reportAPI = {
 // Public pay page opened from the WhatsApp fee link — the token in the URL is
 // the only credential, no login involved.
 export const payLinkAPI = {
+  startOnline: (token: string) =>
+    request(`/pay/${encodeURIComponent(token)}/online`, { method: "POST" }),
+  verifyOnline: (token: string) =>
+    request(`/pay/${encodeURIComponent(token)}/online/verify`, { method: "POST" }),
   get: (token: string) => request(`/pay/${encodeURIComponent(token)}`),
-  startOrder: (token: string) =>
-    request(`/pay/${encodeURIComponent(token)}/order`, { method: "POST" }),
-  verify: (
-    token: string,
-    body: {
-      razorpayOrderId?: string;
-      razorpayPaymentId?: string;
-      razorpaySignature?: string;
-    } = {},
-  ) =>
-    request(`/pay/${encodeURIComponent(token)}/verify`, {
+  claimUtr: (token: string, utr: string) =>
+    request(`/pay/${encodeURIComponent(token)}/utr`, {
       method: "POST",
-      body: JSON.stringify(body),
+      body: JSON.stringify({ utr }),
     }),
 };
 
@@ -1508,24 +1502,11 @@ export const paymentLinkAPI = {
 };
 
 export const subscriptionAPI = {
+  payLink: (id: string) => request(`/subscriptions/${id}/pay-link`),
   getAll: (params?: Record<string, string>) => {
     const q = params ? "?" + new URLSearchParams(params).toString() : "";
     return request(`/subscriptions${q}`);
   },
-  createOrder: (body: {
-    studentId: string;
-    planId: string;
-    billingCycle?: string;
-  }) =>
-    request("/subscriptions/create-order", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  verifyPayment: (body: object) =>
-    request("/subscriptions/verify-payment", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
   // Owner/staff assigns a plan to a student (e.g. from the student form) —
   // creates a pending subscription with no payment attached yet.
   assign: (body: {
@@ -1720,10 +1701,10 @@ export const bookingAPI = {
   },
   create: (body: object) =>
     request("/bookings", { method: "POST", body: JSON.stringify(body) }),
-  verifyPayment: (body: object) =>
-    request("/bookings/verify-payment", {
+  markPaid: (id: string, reference?: string) =>
+    request(`/bookings/${id}/mark-paid`, {
       method: "POST",
-      body: JSON.stringify(body),
+      body: JSON.stringify({ reference }),
     }),
   cancel: (id: string) => request(`/bookings/${id}/cancel`, { method: "POST" }),
   returnItems: (id: string, itemIds?: string[]) =>

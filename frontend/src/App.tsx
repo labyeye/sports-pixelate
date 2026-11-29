@@ -66,7 +66,6 @@ const ParentReportPage = lazy(() => import("./pages/ParentReportPage"));
 const TimetablePage = lazy(() => import("./pages/TimetablePage"));
 const ProgressPage = lazy(() => import("./pages/ProgressPage"));
 const PaymentFailedPage = lazy(() => import("./pages/PaymentFailedPage"));
-const PaymentReturnPage = lazy(() => import("./pages/PaymentReturnPage"));
 const PayLinkPage = lazy(() => import("./pages/PayLinkPage"));
 const WelcomePage = lazy(() => import("./pages/WelcomePage"));
 const ManagePage = lazy(() => import("./pages/ManagePage"));
@@ -239,16 +238,6 @@ function AppRoutes() {
           />
           {/* Public: opened from the WhatsApp fee link, no login needed */}
           <Route path="/pay/:token" element={<PayLinkPage />} />
-          <Route
-            path="/payment-return"
-            element={
-              isAuthenticated ? (
-                <PaymentReturnPage />
-              ) : (
-                <Navigate to="/login" replace />
-              )
-            }
-          />
           <Route
             path="/welcome"
             element={

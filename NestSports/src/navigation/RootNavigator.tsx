@@ -67,7 +67,6 @@ import MyLoansScreen from '../screens/MyLoansScreen';
 import SubscriptionsScreen from '../screens/SubscriptionsScreen';
 import ChoosePlanScreen from '../screens/ChoosePlanScreen';
 import QrRenewalScreen from '../screens/QrRenewalScreen';
-import PaymentWebViewScreen from '../screens/PaymentWebViewScreen';
 import BookingsScreen from '../screens/BookingsScreen';
 import ParentAttendanceScreen from '../screens/ParentAttendanceScreen';
 import ParentReportScreen from '../screens/ParentReportScreen';
@@ -355,11 +354,6 @@ function RootNavigatorContent() {
               name="QrRenewal"
               component={QrRenewalScreen}
               options={{ title: 'Renew Subscription' }}
-            />
-            <Stack.Screen
-              name="PaymentWebView"
-              component={PaymentWebViewScreen}
-              options={{ title: 'Complete Payment' }}
             />
             <Stack.Screen name="Bookings" component={BookingsScreen} />
             <Stack.Screen

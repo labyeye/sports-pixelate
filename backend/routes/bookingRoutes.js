@@ -2,7 +2,7 @@ const express = require("express");
 const {
   getBookings,
   createBooking,
-  verifyBookingPayment,
+  markBookingPaid,
   cancelBooking,
   returnBookingItems,
 } = require("../controllers/bookingController");
@@ -13,7 +13,12 @@ const router = express.Router();
 // visibility/ownership is scoped inside the controller.
 router.get("/", protect, getBookings);
 router.post("/", protect, createBooking);
-router.post("/verify-payment", protect, verifyBookingPayment);
+router.post(
+  "/:id/mark-paid",
+  protect,
+  authorize("super_admin", "hr_manager", "employee"),
+  markBookingPaid,
+);
 router.post("/:id/cancel", protect, cancelBooking);
 router.post(
   "/:id/return-items",

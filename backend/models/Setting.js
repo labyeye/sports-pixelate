@@ -85,54 +85,19 @@ const settingSchema = new mongoose.Schema(
       default: "",
     },
 
-    // The club's own payment gateway account — when credentials for the
-    // selected gateway are set, student/booking payments are created
-    // against this account (and land in the club's bank account) instead
-    // of the platform's account. Cashfree is the default; "razorpay" is only kept so older academies still work.
-    paymentGateway: {
-      type: String,
-      enum: ["cashfree", "phonepe", "paytm", "razorpay"],
-      default: "cashfree",
-    },
-    razorpayKeyId: {
-      type: String,
-      default: "",
-    },
-    razorpayKeySecret: {
-      type: String,
-      default: "",
-      select: false,
-    },
-    cashfreeAppId: {
-      type: String,
-      default: "",
-    },
-    cashfreeSecretKey: {
-      type: String,
-      default: "",
-      select: false,
-    },
-    phonepeMerchantId: {
-      type: String,
-      default: "",
-    },
-    phonepeSaltKey: {
-      type: String,
-      default: "",
-      select: false,
-    },
-    phonepeSaltIndex: {
-      type: String,
-      default: "1",
-    },
-    paytmMerchantId: {
-      type: String,
-      default: "",
-    },
-    paytmMerchantKey: {
-      type: String,
-      default: "",
-      select: false,
+    // parents pay fees to this UPI ID (QR / upi:// link); the club verifies the payment
+    upiId: { type: String, default: "", trim: true },
+    upiName: { type: String, default: "", trim: true, maxlength: 60 },
+    // Cashfree Easy Split vendor that parents' fees settle to (services/feeCollect.js). Only last 4 digits kept.
+    settlement: {
+      vendorId: String,
+      status: String,
+      holder: String,
+      bankLast4: String,
+      ifsc: String,
+      panLast4: String,
+      remarks: String,
+      updatedAt: Date,
     },
 
     whatsappEnabled: { type: Boolean, default: false },
@@ -191,13 +156,5 @@ const settingSchema = new mongoose.Schema(
   },
   { timestamps: true },
 );
-
-// The academy's own gateway secrets are stored encrypted (legacy plaintext still reads until re-saved).
-require("../utils/fieldCrypto").fieldEncryption(settingSchema, [
-  "razorpayKeySecret",
-  "cashfreeSecretKey",
-  "phonepeSaltKey",
-  "paytmMerchantKey",
-]);
 
 module.exports = mongoose.model("Setting", settingSchema);

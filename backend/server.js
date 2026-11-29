@@ -96,6 +96,8 @@ app.use(
     },
   }),
 );
+// parents' fee payments through Easy Split (services/feeCollect.js)
+app.post("/api/webhooks/cashfree-fees", require("./services/feeCollect").webhook);
 // Cashfree "payment success" notices (see utils/paymentReconcile.js); signed with CASHFREE_SECRET_KEY
 app.post(
   "/api/webhooks/cashfree-billing",

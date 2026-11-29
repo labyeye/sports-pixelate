@@ -12,22 +12,8 @@ const getLink = asyncHandler(async (req, res) => {
   res.json({ success: true, data });
 });
 
-const startOrder = asyncHandler(async (req, res) => {
-  const result = await service.startPayment(req.params.token);
-  if (result.error) {
-    res.status(result.code);
-    throw new Error(result.error);
-  }
-  res.json({ success: true, data: result.data });
-});
-
-const verify = asyncHandler(async (req, res) => {
-  const { razorpayOrderId, razorpayPaymentId, razorpaySignature } = req.body;
-  const result = await service.confirmPayment(req.params.token, {
-    razorpayOrderId,
-    razorpayPaymentId,
-    razorpaySignature,
-  });
+const claimUtr = asyncHandler(async (req, res) => {
+  const result = await service.claimUtr(req.params.token, req.body?.utr);
   if (result.error) {
     res.status(result.code);
     throw new Error(result.error);
@@ -43,4 +29,4 @@ const sendNow = asyncHandler(async (req, res) => {
   res.json({ success: true, data: { ...links, ...sent } });
 });
 
-module.exports = { getLink, startOrder, verify, sendNow };
+module.exports = { getLink, claimUtr, sendNow };

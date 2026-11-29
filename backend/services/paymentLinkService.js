@@ -3,7 +3,7 @@ const PaymentLink = require("../models/PaymentLink");
 const StudentSubscription = require("../models/StudentSubscription");
 const Company = require("../models/Company");
 const Setting = require("../models/Setting");
-const paymentGatewayService = require("./paymentGatewayService");
+const { upiOf, upiUri } = require("./upi");
 const { sendFeePaymentLink } = require("./whatsappService");
 const { notifyParentsOfStudent } = require("./inAppNotify");
 
@@ -195,7 +195,7 @@ async function getPublicDetails(token) {
   if (!link) return null;
   const [company, setting, student] = await Promise.all([
     Company.findById(link.company).select("name"),
-    Setting.findOne({ company: link.company }).select("companyName").lean(),
+    Setting.findOne({ company: link.company }).select("companyName paymentQrUrl").lean(),
     require("../models/Student")
       .findById(link.student)
       .select("firstName lastName"),
@@ -206,7 +206,15 @@ async function getPublicDetails(token) {
     const { due } = await refreshDue(link);
     if (!due) status = "settled"; // paid some other way meanwhile
   }
+  const upi = status === "pending" ? await upiOf(link.company) : null;
+  const online =
+    status === "pending" && (await require("./feeCollect").onlineReady(link.company));
   return {
+    online,
+    ...(online && { pay: require("./feeCollect").withFee(link.amount) }),
+    upiId: upi?.vpa || null,
+    upiUri: upi ? upiUri(upi, link.amount, `${link.planName || "Fee"}`) : null,
+    paymentQrUrl: status === "pending" ? setting?.paymentQrUrl || null : null,
     status, // pending | paid | expired | settled
     academyName: setting?.companyName || company?.name || "Your academy",
     studentName: student ? `${student.firstName} ${student.lastName}` : "",
@@ -218,161 +226,114 @@ async function getPublicDetails(token) {
   };
 }
 
-async function startPayment(token) {
-  const {
-    getCompanyPaymentCreds,
-  } = require("../controllers/subscriptionController");
-  const link = await loadLink(token);
-  if (!link) return { error: "Payment link not found", code: 404 };
-  if (link.status === "paid")
-    return { error: "This fee is already paid", code: 409 };
-  if (link.status === "expired") {
-    return { error: "This payment link has expired", code: 410 };
-  }
-  const { due } = await refreshDue(link);
-  if (!due) return { error: "Nothing is due on this plan any more", code: 409 };
-
-  const { gateway, creds } = await getCompanyPaymentCreds(link.company);
-  if (!creds) {
-    return {
-      error:
-        "This academy hasn't set up online payments yet. Please pay at the academy.",
-      code: 400,
-    };
-  }
-
-  const orderId = `plink_${link._id.toString().slice(-8)}_${Date.now()}`;
-  const result = await paymentGatewayService.createOrder(gateway, creds, {
-    amount: link.amount,
-    orderId,
-    customer: {
-      id: link.student.toString(),
-      name: link.guardianName || "Guardian",
-      phone: link.guardianPhone,
-      email: undefined,
-    },
-    returnUrl: `${frontendUrl()}/pay/${link.token}?return=1`,
-  });
-
-  link.gateway = gateway;
-  link.orderId = result.orderId;
-  await link.save();
-
-  return {
-    data: {
-      gateway: result.gateway,
-      checkoutMode: result.checkoutMode,
-      orderId: result.orderId,
-      keyId: result.keyId,
-      appId: result.appId,
-      paymentSessionId: result.paymentSessionId,
-      checkoutUrl: result.checkoutUrl,
-      redirectUrl: result.redirectUrl,
-      redirectFields: result.redirectFields,
-      amount: link.amount,
-      currency: "INR",
-      planName: link.planName,
-    },
-  };
-}
-
-// Confirms with the gateway itself, then books the payment on the
-// subscription. Idempotent: the link is claimed atomically so a reload or a
-// double callback can't count the money twice.
-async function confirmPayment(token, payload = {}) {
-  const {
-    getCompanyPaymentCreds,
-    recalcSubscriptionTotals,
-    notifyPaymentVerified,
-  } = require("../controllers/subscriptionController");
-
+async function claimUtr(token, rawUtr) {
+  const { utrUsed } = require("../controllers/subscriptionController");
+  const utr = String(rawUtr || "").replace(/\s/g, "");
+  if (!/^\d{12}$/.test(utr))
+    return { error: "Enter the 12-digit UTR / UPI reference number from your payment app", code: 400 };
   const link = await loadLink(token);
   if (!link) return { error: "Payment link not found", code: 404 };
   if (link.status === "paid") return { data: { status: "paid" } };
-  if (!link.orderId) return { error: "No payment was started", code: 400 };
-  // Razorpay hands back the order id; it must be the one we created.
-  if (payload.razorpayOrderId && payload.razorpayOrderId !== link.orderId) {
-    return { error: "Payment does not match this link", code: 400 };
-  }
+  if (link.status === "expired") return { error: "This payment link has expired", code: 410 };
+  if (await utrUsed(link.company, utr))
+    return { error: "This UTR was already used for another payment", code: 409 };
+  const { due } = await refreshDue(link);
+  if (!due) return { error: "Nothing is due on this plan any more", code: 409 };
 
-  const { creds } = await getCompanyPaymentCreds(link.company);
-  const result = await paymentGatewayService.confirmPayment(
-    link.gateway || "cashfree",
-    creds,
-    link.orderId,
-    {
-      razorpayOrderId: link.orderId,
-      razorpayPaymentId: payload.razorpayPaymentId,
-      razorpaySignature: payload.razorpaySignature,
-    },
-  );
-  if (!result.isSuccess) {
-    return { error: "Payment verification failed.", code: 400 };
-  }
+  return bookLink(link, {
+    method: "qr",
+    utrNumber: utr,
+    autoVerified: true,
+  }, "UPI (payment link)");
+}
 
+/**
+ * Books one payment on the link's subscription, once: the link is claimed atomically (pending -> paid) so a
+ * double submit / webhook + verify can't count the money twice; released again if booking fails.
+ */
+async function bookLink(link, entry, label) {
+  const {
+    recalcSubscriptionTotals,
+    notifyPaymentVerified,
+  } = require("../controllers/subscriptionController");
   const claimed = await PaymentLink.findOneAndUpdate(
     { _id: link._id, status: "pending" },
     { $set: { status: "paid", paidAt: new Date() } },
     { new: true },
   );
   if (!claimed) return { data: { status: "paid" } };
-
   try {
     const sub = await StudentSubscription.findById(link.subscription);
     if (!sub) throw new Error("Subscription not found");
-
     if (link.type === "renewal") {
-      // New period: restart the cycle so earlier payments don't count and
-      // recalcSubscriptionTotals rolls the renewal date forward.
+      // new period: restart the cycle so earlier payments don't count
       sub.amount = link.amount;
       sub.startDate = new Date();
       sub.amountPaid = 0;
       sub.paymentStatus = "pending";
     }
-
-    const paymentId = payload.razorpayPaymentId || link.orderId;
-    sub.razorpayOrderId = link.orderId;
-    sub.razorpayPaymentId = paymentId;
-    sub.paymentGateway = link.gateway || "cashfree";
     sub.payments.push({
-      amount: link.amount,
-      method: link.gateway || "cashfree",
-      razorpayOrderId: link.orderId,
-      razorpayPaymentId: paymentId,
+      amount: entry.amount ?? link.amount,
+      ...entry,
       status: "verified",
       submittedAt: new Date(),
       verifiedAt: new Date(),
     });
     const updated = await recalcSubscriptionTotals(sub);
     await updated.populate("student", "firstName lastName");
-
-    const payment = updated.payments[updated.payments.length - 1];
-    const gw = link.gateway || "cashfree";
-    notifyPaymentVerified(
-      updated,
-      payment,
-      link.company,
-      `${gw[0].toUpperCase()}${gw.slice(1)} (payment link)`,
-    );
+    notifyPaymentVerified(updated, updated.payments[updated.payments.length - 1], link.company, label);
   } catch (err) {
-    // Booking failed after the gateway confirmed — release the claim so the
-    // same verify can be retried instead of losing the payment.
-    await PaymentLink.updateOne(
-      { _id: link._id },
-      { $set: { status: "pending" }, $unset: { paidAt: 1 } },
-    );
+    await PaymentLink.updateOne({ _id: link._id }, { $set: { status: "pending" }, $unset: { paidAt: 1 } });
     throw err;
   }
   return { data: { status: "paid" } };
 }
 
+/** This month's link for one subscription (made on demand when a parent taps "Pay online" in the app). */
+async function ensureLinkFor(sub, payer = {}) {
+  const plan = await require("../models/SportsPlan").findById(sub.plan).select("monthlyPrice yearlyPrice");
+  const due = computeDue(sub, plan);
+  if (!due) return null;
+  const month = monthKey();
+  await PaymentLink.updateOne(
+    { subscription: sub._id, month },
+    {
+      $setOnInsert: {
+        company: sub.company,
+        student: sub.student?._id || sub.student,
+        subscription: sub._id,
+        month,
+        token: crypto.randomBytes(24).toString("base64url"),
+        type: due.type,
+        amount: due.amount,
+        planName: sub.planName,
+        guardianName: payer.name,
+        guardianPhone: payer.phone || "0000000000",
+        expiresAt: new Date(Date.now() + LINK_TTL_DAYS * 86400000),
+      },
+    },
+    { upsert: true },
+  );
+  const link = await PaymentLink.findOne({ subscription: sub._id, month });
+  if (link.status === "expired" || link.expiresAt < new Date()) {
+    link.status = "pending";
+    link.expiresAt = new Date(Date.now() + LINK_TTL_DAYS * 86400000);
+    await link.save();
+  }
+  return link;
+}
+
 module.exports = {
+  bookLink,
+  ensureLinkFor,
+  loadLink,
+  refreshDue,
+  linkUrl,
+  claimUtr,
   monthKey,
   istShift,
   computeDue,
   ensureMonthlyLinks,
   sendPendingLinks,
   getPublicDetails,
-  startPayment,
-  confirmPayment,
 };

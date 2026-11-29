@@ -4,51 +4,10 @@ const Facility = require("../models/Facility");
 const InventoryItem = require("../models/InventoryItem");
 const Student = require("../models/Student");
 const Setting = require("../models/Setting");
-const paymentGatewayService = require("../services/paymentGatewayService");
+const { upiOf, upiUri } = require("../services/upi");
 const { safePagination, safeSort } = require("../middleware/validate");
 
 const BOOKING_SORT_FIELDS = ["date", "fee", "createdAt"];
-
-// Which gateway the club has connected in Settings, and that gateway's
-// credentials — so payments land in the club's own account instead of the
-// platform's. Never falls back to the platform account: with no creds the caller refuses online payment.
-async function getCompanyPaymentCreds(company) {
-  const setting = await Setting.findOne({ company }).select(
-    "+cashfreeSecretKey +phonepeSaltKey +paytmMerchantKey",
-  );
-  const gateway = setting?.paymentGateway || "cashfree";
-  let creds;
-  if (
-    gateway === "cashfree" &&
-    setting?.cashfreeAppId &&
-    setting?.cashfreeSecretKey
-  ) {
-    creds = {
-      appId: setting.cashfreeAppId,
-      secretKey: setting.cashfreeSecretKey,
-    };
-  } else if (
-    gateway === "phonepe" &&
-    setting?.phonepeMerchantId &&
-    setting?.phonepeSaltKey
-  ) {
-    creds = {
-      merchantId: setting.phonepeMerchantId,
-      saltKey: setting.phonepeSaltKey,
-      saltIndex: setting.phonepeSaltIndex,
-    };
-  } else if (
-    gateway === "paytm" &&
-    setting?.paytmMerchantId &&
-    setting?.paytmMerchantKey
-  ) {
-    creds = {
-      merchantId: setting.paytmMerchantId,
-      merchantKey: setting.paytmMerchantKey,
-    };
-  }
-  return { gateway, creds };
-}
 
 function toDateOnly(d) {
   const date = new Date(d);
@@ -242,17 +201,6 @@ const createBooking = asyncHandler(async (req, res) => {
   const hours = (endH * 60 + endM - (startH * 60 + startM)) / 60;
   const fee = Math.max(0, Math.round(facility.hourlyFee * hours));
 
-  const { gateway, creds } =
-    fee > 0
-      ? await getCompanyPaymentCreds(req.user.company)
-      : { gateway: null, creds: null };
-  if (fee > 0 && !creds) {
-    res.status(400);
-    throw new Error(
-      "This club hasn't set up online payments yet. Ask them to connect a payment gateway in Settings.",
-    );
-  }
-
   // Gear is staff-only; parents book the slot, the club hands out equipment.
   const requestedItems =
     req.user.role !== "parent" && Array.isArray(items) ? items : [];
@@ -289,88 +237,33 @@ const createBooking = asyncHandler(async (req, res) => {
     return res.status(201).json({ success: true, data: booking });
   }
 
-  const orderId = `book_${Date.now()}_${booking._id.toString().slice(-6)}`;
-  const order = await paymentGatewayService.createOrder(gateway, creds, {
-    amount: fee,
-    orderId,
-    customer: {
-      id: req.user._id.toString(),
-      name: req.user.name || "Guest",
-      phone: req.user.phone,
-      email: req.user.email,
-    },
-    returnUrl: `${process.env.FRONTEND_URL || "https://academy.pixelatenest.com"}/payment-return?type=booking&bookingId=${booking._id}&orderId=${orderId}`,
-  });
-  booking.razorpayOrderId = order.orderId;
-  booking.paymentGateway = gateway;
-  await booking.save();
-
+  // Fee: the parent pays the club by UPI (or at the desk); staff mark it paid.
+  const upi = await upiOf(req.user.company);
   res.status(201).json({
     success: true,
     data: booking,
     payment: {
-      gateway: order.gateway,
-      checkoutMode: order.checkoutMode,
-      orderId: order.orderId,
-      keyId: order.keyId,
-      appId: order.appId,
-      paymentSessionId: order.paymentSessionId,
-      checkoutUrl: order.checkoutUrl,
-      redirectUrl: order.redirectUrl,
-      redirectFields: order.redirectFields,
       amount: fee,
-      currency: "INR",
+      upiId: upi?.vpa || null,
+      upiUri: upi ? upiUri(upi, fee, `Booking ${booking._id.toString().slice(-6)}`) : null,
     },
   });
 });
 
-// See subscriptionController.verifyPayment for why this re-checks with the
-// gateway itself (modal callback or redirect-return poll) instead of
-// trusting the client, and why it's idempotent.
-const verifyBookingPayment = asyncHandler(async (req, res) => {
-  const bookingId = req.body.bookingId;
-  const orderId = req.body.orderId || req.body.razorpayOrderId;
-  const { razorpayPaymentId, razorpaySignature } = req.body;
-  if (!bookingId || !orderId) {
-    res.status(400);
-    throw new Error("bookingId and orderId are required");
-  }
-
-  const existing = await Booking.findOne({
-    _id: bookingId,
-    razorpayOrderId: orderId,
-    company: req.user.company,
-  });
-  if (!existing) {
-    res.status(404);
-    throw new Error("Booking not found");
-  }
-  if (existing.paymentStatus === "completed") {
-    res.json({ success: true, data: existing });
-    return;
-  }
-
-  const gateway = existing.paymentGateway || "cashfree";
-  const { creds } = await getCompanyPaymentCreds(req.user.company);
-  const result = await paymentGatewayService.confirmPayment(
-    gateway,
-    creds,
-    orderId,
-    { razorpayOrderId: orderId, razorpayPaymentId, razorpaySignature },
-  );
-  if (!result.isSuccess) {
-    res.status(400);
-    throw new Error("Payment verification failed.");
-  }
-
+// Staff: the parent paid the booking fee (UPI / cash) — mark it done.
+const markBookingPaid = asyncHandler(async (req, res) => {
   const booking = await Booking.findOneAndUpdate(
-    { _id: bookingId, razorpayOrderId: orderId, company: req.user.company },
+    { _id: req.params.id, company: req.user.company, paymentStatus: "pending" },
     {
       paymentStatus: "completed",
-      razorpayPaymentId: razorpayPaymentId || orderId,
+      razorpayPaymentId: String(req.body.reference || "manual").slice(0, 80),
     },
     { new: true },
   );
+  if (!booking) {
+    res.status(404);
+    throw new Error("No unpaid booking found");
+  }
   res.json({ success: true, data: booking });
 });
 
@@ -424,7 +317,7 @@ const returnBookingItemsHandler = asyncHandler(async (req, res) => {
 module.exports = {
   getBookings,
   createBooking,
-  verifyBookingPayment,
+  markBookingPaid,
   cancelBooking,
   returnBookingItems: returnBookingItemsHandler,
 };

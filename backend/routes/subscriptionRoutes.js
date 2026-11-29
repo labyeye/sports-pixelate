@@ -1,8 +1,6 @@
 const express = require("express");
 const {
   getSubscriptions,
-  createOrder,
-  verifyPayment,
   createQrRenewalRequest,
   assignSubscription,
   recordCashSubscription,
@@ -27,8 +25,6 @@ router.post(
   authorize("super_admin", "hr_manager"),
   bulkImportSubscriptions,
 );
-router.post("/create-order", protect, createOrder);
-router.post("/verify-payment", protect, verifyPayment);
 router.post(
   "/qr-renewal",
   protect,
@@ -72,6 +68,27 @@ router.post(
   rejectQrPayment,
 );
 router.get("/:id/payments/:paymentId/receipt", protect, getPaymentReceipt);
+// "Pay online" in the app: the public pay page for this plan's fee (only when the academy has online pay ready).
+router.get(
+  "/:id/pay-link",
+  protect,
+  require("express-async-handler")(async (req, res) => {
+    const StudentSubscription = require("../models/StudentSubscription");
+    const sub = await StudentSubscription.findOne({ _id: req.params.id, company: req.user.company });
+    const own =
+      req.user.role !== "parent" ||
+      (req.user.children || []).some((c) => String(c) === String(sub?.student));
+    if (!sub || !own) {
+      res.status(404);
+      throw new Error("Subscription not found");
+    }
+    if (!(await require("../services/feeCollect").onlineReady(req.user.company)))
+      return res.json({ success: true, data: { url: null } });
+    const svc = require("../services/paymentLinkService");
+    const link = await svc.ensureLinkFor(sub, { name: req.user.name, phone: req.user.phone });
+    res.json({ success: true, data: { url: link ? svc.linkUrl(link.token) : null } });
+  }),
+);
 router.post(
   "/:id/pause",
   protect,

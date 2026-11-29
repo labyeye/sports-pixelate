@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
-import { CheckCircle, Clock, Loader2, Lock, XCircle } from "lucide-react";
+import { useParams } from "react-router-dom";
+import { CheckCircle, Clock, Loader2, XCircle } from "lucide-react";
 import { payLinkAPI } from "@/services/api";
-import {
-  loadCashfreeScript,
-  redirectToGatewayCheckout,
-} from "@/lib/paymentGateway";
-import { getErrorMessage } from "@/lib/utils";
+import UpiPay from "@/components/UpiPay";
+import { payWithCashfree } from "@/lib/cashfree";
 
 type Status = "pending" | "paid" | "expired" | "settled";
 
@@ -18,6 +15,10 @@ interface Details {
   amount: number;
   type: "balance" | "renewal";
   paidAt?: string;
+  upiId?: string | null;
+  upiUri?: string | null;
+  paymentQrUrl?: string | null;
+  online?: boolean;
 }
 
 const inr = (n: number) =>
@@ -28,21 +29,13 @@ const inr = (n: number) =>
   }).format(n);
 
 // Public page behind the WhatsApp fee link (/pay/:token). No login: the token
-// in the URL is the credential. Same gateway flows as the in-app subscription
-// payment (Razorpay/Cashfree modal, PhonePe/Paytm redirect).
+// in the URL is the credential. Shows the academy's UPI QR / pay button.
 export default function PayLinkPage() {
   const { token = "" } = useParams();
-  const [searchParams] = useSearchParams();
-  const returning = searchParams.get("return") === "1";
-
   const [details, setDetails] = useState<Details | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "notfound">(
     "loading",
   );
-  const [paying, setPaying] = useState(false);
-  const [error, setError] = useState("");
-  const [confirming, setConfirming] = useState(returning);
-
   const load = useCallback(async () => {
     try {
       const res = await payLinkAPI.get(token);
@@ -53,56 +46,25 @@ export default function PayLinkPage() {
     }
   }, [token]);
 
-  // Redirect gateways (PhonePe/Paytm) bring the browser back here with
-  // ?return=1 — confirm with the gateway before showing anything.
   useEffect(() => {
-    (async () => {
-      if (returning) {
-        try {
-          await payLinkAPI.verify(token);
-        } catch (e: unknown) {
-          setError(getErrorMessage(e) || "Payment could not be confirmed.");
-        }
-        setConfirming(false);
-      }
-      await load();
-    })();
-  }, [token, returning, load]);
+    load();
+  }, [load]);
 
-  const pay = async () => {
-    setPaying(true);
+  // Online (Cashfree): checkout modal, then the server checks with Cashfree and books it.
+  const [paying, setPaying] = useState(false);
+  const [error, setError] = useState("");
+  const payOnline = async () => {
     setError("");
+    setPaying(true);
     try {
-      const res = await payLinkAPI.startOrder(token);
-      const order = res.data;
-
-      if (order.checkoutMode === "redirect") {
-        redirectToGatewayCheckout(order);
-        return;
-      }
-
-      if (order.gateway === "cashfree") {
-        if (!(await loadCashfreeScript())) {
-          throw new Error(
-            "Couldn't load the payment page. Check your connection.",
-          );
-        }
-        const cashfree = await (window as any).Cashfree({
-          mode: order.mode || (import.meta.env.PROD ? "production" : "sandbox"),
-        });
-        const result = await cashfree.checkout({
-          paymentSessionId: order.paymentSessionId,
-          redirectTarget: "_modal",
-        });
-        if (result.error) throw new Error("Payment cancelled");
-        await payLinkAPI.verify(token);
-      } else {
-        throw new Error("This payment method is not supported. Please pay at the academy.");
-      }
+      const o: any = await payLinkAPI.startOnline(token);
+      if ((await payWithCashfree(o.data)) === "cancelled") return;
+      const v: any = await payLinkAPI.verifyOnline(token);
+      if (v.data?.status === "pending")
+        setError("Payment is processing. This page updates once your bank confirms it.");
       await load();
-    } catch (e: unknown) {
-      const msg = getErrorMessage(e);
-      if (msg !== "Payment cancelled") setError(msg || "Payment failed");
+    } catch (e: any) {
+      setError(e?.message || "Payment failed");
     } finally {
       setPaying(false);
     }
@@ -116,12 +78,12 @@ export default function PayLinkPage() {
     </div>
   );
 
-  if (state === "loading" || confirming) {
+  if (state === "loading") {
     return shell(
       <div className="text-center py-6">
         <Loader2 className="w-10 h-10 animate-spin text-[#024BAB] mx-auto mb-3" />
         <p className="font-bold text-black">
-          {confirming ? "Confirming your payment…" : "Loading…"}
+          Loading…
         </p>
       </div>,
     );
@@ -185,27 +147,48 @@ export default function PayLinkPage() {
         />
       </div>
 
-      {error && (
-        <div className="mt-4 border-2 border-red-400 bg-red-50 text-red-600 text-sm font-medium px-3 py-2">
-          {error}
+      {details.online && (
+        <div className="mt-5 space-y-2">
+          <button
+            onClick={payOnline}
+            disabled={paying}
+            className="w-full bg-[#024BAB] text-white py-3.5 text-sm font-bold uppercase border-2 border-black flex items-center justify-center gap-2 disabled:opacity-60"
+          >
+            {paying && <Loader2 className="w-4 h-4 animate-spin" />}
+            Pay {inr((details as any).pay?.total ?? details.amount)} online
+          </button>
+          <p className="text-[11px] text-gray-400 text-center">
+            {(details as any).pay?.fee > 0
+              ? `Fee ${inr(details.amount)} + convenience fee ₹${(details as any).pay.fee}. `
+              : ""}
+            UPI · cards · netbanking. Marked paid instantly.
+          </p>
+          {error && <p className="text-xs font-bold text-red-600 text-center">{error}</p>}
+          {(details.upiUri || details.paymentQrUrl) && (
+            <p className="text-[10px] font-bold uppercase text-gray-400 text-center pt-2">
+              or pay to the academy's UPI
+            </p>
+          )}
         </div>
       )}
-
-      <button
-        onClick={pay}
-        disabled={paying}
-        className="w-full mt-5 bg-[#024BAB] text-white py-3.5 text-sm font-bold uppercase border-2 border-black flex items-center justify-center gap-2 disabled:opacity-60"
-      >
-        {paying ? (
-          <Loader2 className="w-4 h-4 animate-spin" />
-        ) : (
-          <Lock className="w-4 h-4" />
+      <div className="mt-5">
+        {details.upiUri || details.paymentQrUrl ? (
+          <UpiPay
+            uri={details.upiUri}
+            upiId={details.upiId}
+            qrUrl={details.paymentQrUrl}
+            name={details.academyName}
+            onUtr={async (utr) => {
+              await payLinkAPI.claimUtr(token, utr);
+              await load();
+            }}
+          />
+        ) : details.online ? null : (
+          <p className="text-sm font-semibold text-center">
+            Please pay at {details.academyName}.
+          </p>
         )}
-        {paying ? "Please wait…" : `Pay ${inr(details.amount)}`}
-      </button>
-      <p className="text-[11px] text-gray-400 text-center mt-3">
-        Secure online payment via your academy's payment gateway.
-      </p>
+      </div>
     </>,
   );
 }

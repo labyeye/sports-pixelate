@@ -7,7 +7,6 @@ const Student = require("../models/Student");
 const User = require("../models/User");
 const Company = require("../models/Company");
 const Setting = require("../models/Setting");
-const paymentGatewayService = require("../services/paymentGatewayService");
 const { applyResume } = require("../utils/subscriptionPause");
 const { priceFor } = require("../utils/siblingDiscount");
 const { validateMagicBytes } = require("../middleware/upload");
@@ -22,47 +21,6 @@ const {
   notifyOwners,
   notifyParentsOfStudent,
 } = require("../services/inAppNotify");
-
-// Which gateway the club has connected in Settings, and that gateway's
-// credentials — so payments land in the club's own account instead of the
-// platform's. Never falls back to the platform account: with no creds the caller refuses online payment.
-async function getCompanyPaymentCreds(company) {
-  const setting = await Setting.findOne({ company }).select(
-    "+cashfreeSecretKey +phonepeSaltKey +paytmMerchantKey",
-  );
-  const gateway = setting?.paymentGateway || "cashfree";
-  let creds;
-  if (
-    gateway === "cashfree" &&
-    setting?.cashfreeAppId &&
-    setting?.cashfreeSecretKey
-  ) {
-    creds = {
-      appId: setting.cashfreeAppId,
-      secretKey: setting.cashfreeSecretKey,
-    };
-  } else if (
-    gateway === "phonepe" &&
-    setting?.phonepeMerchantId &&
-    setting?.phonepeSaltKey
-  ) {
-    creds = {
-      merchantId: setting.phonepeMerchantId,
-      saltKey: setting.phonepeSaltKey,
-      saltIndex: setting.phonepeSaltIndex,
-    };
-  } else if (
-    gateway === "paytm" &&
-    setting?.paytmMerchantId &&
-    setting?.paytmMerchantKey
-  ) {
-    creds = {
-      merchantId: setting.paytmMerchantId,
-      merchantKey: setting.paytmMerchantKey,
-    };
-  }
-  return { gateway, creds };
-}
 
 // Loads the company branding fields used to render the cheque-style PDF
 // (same template/positions as the payroll payslip cheque).
@@ -248,6 +206,14 @@ async function recalcSubscriptionTotals(subscription) {
   return subscription;
 }
 
+// ponytail: a UTR is trusted as given (a plain UPI ID has no bank API); it can only be used once per academy.
+async function utrUsed(company, utr) {
+  return StudentSubscription.exists({
+    company,
+    payments: { $elemMatch: { utrNumber: utr, status: { $ne: "rejected" } } },
+  });
+}
+
 // Pushes a new pending payment attempt onto a subscription's history.
 // Shared by the first-payment (qr-renewal) and top-up (:id/payments) routes.
 async function submitPayment(
@@ -314,193 +280,6 @@ const getSubscriptions = asyncHandler(async (req, res) => {
   });
 });
 
-// Parent (or owner, e.g. enrolling a walk-in) starts a Razorpay order to
-// subscribe a student to a plan.
-const createOrder = asyncHandler(async (req, res) => {
-  const { studentId, planId, billingCycle = "monthly" } = req.body;
-  if (!["monthly", "yearly"].includes(billingCycle)) {
-    res.status(400);
-    throw new Error("Invalid billing cycle");
-  }
-
-  const student = await Student.findOne({
-    _id: studentId,
-    company: req.user.company,
-  });
-  if (!student) {
-    res.status(404);
-    throw new Error("Student not found");
-  }
-  if (
-    req.user.role === "parent" &&
-    !(req.user.children || []).some((c) => c.toString() === studentId)
-  ) {
-    res.status(403);
-    throw new Error("You can only subscribe your own child");
-  }
-
-  const plan = await SportsPlan.findOne({
-    _id: planId,
-    company: req.user.company,
-    active: true,
-  });
-  if (!plan) {
-    res.status(404);
-    throw new Error("Plan not found");
-  }
-
-  const { amount, discountPercent } = await priceFor(
-    plan,
-    billingCycle,
-    student,
-    req.user.company,
-  );
-
-  const { gateway, creds } = await getCompanyPaymentCreds(req.user.company);
-  if (!creds) {
-    res.status(400);
-    throw new Error(
-      "This club hasn't set up online payments yet. Ask them to connect a payment gateway in Settings, or pay via QR/cash instead.",
-    );
-  }
-  const orderId = `sub_${Date.now()}_${student._id.toString().slice(-6)}`;
-  const result = await paymentGatewayService.createOrder(gateway, creds, {
-    amount,
-    orderId,
-    customer: {
-      id: req.user._id.toString(),
-      name: `${student.firstName} ${student.lastName}`,
-      phone: req.user.phone,
-      email: req.user.email,
-    },
-    returnUrl: `${process.env.FRONTEND_URL || "https://academy.pixelatenest.com"}/payment-return?type=subscription&orderId=${orderId}`,
-  });
-
-  const startDate = new Date();
-  const renewalDate = new Date();
-  if (billingCycle === "yearly")
-    renewalDate.setFullYear(renewalDate.getFullYear() + 1);
-  else renewalDate.setMonth(renewalDate.getMonth() + 1);
-
-  await StudentSubscription.findOneAndUpdate(
-    { student: student._id, plan: plan._id },
-    {
-      company: req.user.company,
-      student: student._id,
-      plan: plan._id,
-      planName: plan.name,
-      billingCycle,
-      amount,
-      discountPercent,
-      startDate,
-      renewalDate,
-      status: "inactive",
-      paymentStatus: "pending",
-      razorpayOrderId: result.orderId,
-      paymentGateway: gateway,
-      amountPaid: 0,
-    },
-    { upsert: true, new: true },
-  );
-
-  res.json({
-    success: true,
-    data: {
-      gateway: result.gateway,
-      checkoutMode: result.checkoutMode,
-      orderId: result.orderId,
-      keyId: result.keyId,
-      appId: result.appId,
-      paymentSessionId: result.paymentSessionId,
-      checkoutUrl: result.checkoutUrl,
-      redirectUrl: result.redirectUrl,
-      redirectFields: result.redirectFields,
-      amount,
-      currency: "INR",
-      planName: plan.name,
-      studentName: `${student.firstName} ${student.lastName}`,
-      billingCycle,
-    },
-  });
-});
-
-// Called right after a modal gateway's SDK reports success (razorpay,
-// cashfree), and also polled by the /payment-return page for redirect
-// gateways (phonepe, paytm) — in both cases we re-check with the gateway
-// itself rather than trusting the client, and this is idempotent so a
-// reload or repeat poll can't double-count the payment.
-const verifyPayment = asyncHandler(async (req, res) => {
-  const orderId = req.body.orderId || req.body.razorpayOrderId;
-  const { razorpayPaymentId, razorpaySignature } = req.body;
-  if (!orderId) {
-    res.status(400);
-    throw new Error("orderId is required");
-  }
-
-  const subscription = await StudentSubscription.findOne({
-    razorpayOrderId: orderId,
-    company: req.user.company,
-  });
-  if (!subscription) {
-    res.status(404);
-    throw new Error("Order not found");
-  }
-
-  const alreadyVerified = subscription.payments.some(
-    (p) => p.razorpayOrderId === orderId && p.status === "verified",
-  );
-  if (alreadyVerified) {
-    await subscription.populate("student", "firstName lastName");
-    res.json({
-      success: true,
-      message: "Subscription activated successfully",
-      data: subscription,
-    });
-    return;
-  }
-
-  const gateway = subscription.paymentGateway || "cashfree";
-  const { creds } = await getCompanyPaymentCreds(subscription.company);
-  const result = await paymentGatewayService.confirmPayment(
-    gateway,
-    creds,
-    orderId,
-    { razorpayOrderId: orderId, razorpayPaymentId, razorpaySignature },
-  );
-  if (!result.isSuccess) {
-    res.status(400);
-    throw new Error("Payment verification failed.");
-  }
-
-  const paymentId = razorpayPaymentId || orderId;
-  subscription.razorpayPaymentId = paymentId;
-  subscription.payments.push({
-    amount: subscription.amount,
-    method: gateway,
-    razorpayOrderId: orderId,
-    razorpayPaymentId: paymentId,
-    status: "verified",
-    submittedAt: new Date(),
-    verifiedAt: new Date(),
-  });
-  const updated = await recalcSubscriptionTotals(subscription);
-  await updated.populate("student", "firstName lastName");
-
-  const payment = updated.payments[updated.payments.length - 1];
-  notifyPaymentVerified(
-    updated,
-    payment,
-    req.user.company,
-    `${gateway[0].toUpperCase()}${gateway.slice(1)} (auto)`,
-  );
-
-  res.json({
-    success: true,
-    message: "Subscription activated successfully",
-    data: updated,
-  });
-});
-
 // Shared by the parent's first payment and any later top-up of the
 // remaining balance — validates the amount, and for "qr" (UPI) payments the
 // mandatory UTR/transaction/screenshot proof; for "cash" self-declared
@@ -520,21 +299,25 @@ async function handlePaymentSubmission(req, res, { subscription }) {
 
   let screenshot;
   if (method === "qr") {
-    if (!req.file) fail(400, "A screenshot of the payment is required");
-    try {
-      await validateMagicBytes(req.file.path);
-    } catch (err) {
-      res.status(400);
-      throw err;
+    const utr = String(referenceNumber || "").replace(/\s/g, "");
+    if (!/^\d{12}$/.test(utr)) {
+      fail(400, "Enter the 12-digit UTR / UPI reference number from your payment app");
     }
-    if (!referenceNumber || !referenceNumber.trim()) {
-      fail(400, "UTR number is required");
+    if (await utrUsed(subscription.company, utr)) {
+      fail(409, "This UTR was already used for another payment");
     }
-    if (!transactionNumber || !transactionNumber.trim()) {
-      fail(400, "Transaction number is required");
+    req.body.referenceNumber = utr;
+    if (req.file) {
+      // screenshot is optional now; keep it when sent
+      try {
+        await validateMagicBytes(req.file.path);
+      } catch (err) {
+        res.status(400);
+        throw err;
+      }
+      const baseUrl = `${req.protocol}://${req.get("host")}`;
+      screenshot = `${baseUrl}/uploads/payment-screenshots/${req.file.filename}`;
     }
-    const baseUrl = `${req.protocol}://${req.get("host")}`;
-    screenshot = `${baseUrl}/uploads/payment-screenshots/${req.file.filename}`;
   } else if (req.file) {
     // Cash submissions don't need a screenshot — discard any file sent anyway.
     fs.unlinkSync(req.file.path);
@@ -557,11 +340,25 @@ async function handlePaymentSubmission(req, res, { subscription }) {
 
   await submitPayment(subscription, {
     amount: payAmount,
-    utrNumber: method === "qr" ? referenceNumber.trim() : undefined,
-    transactionNumber: method === "qr" ? transactionNumber.trim() : undefined,
+    utrNumber: method === "qr" ? req.body.referenceNumber : undefined,
+    transactionNumber:
+      method === "qr" ? String(transactionNumber || "").trim() || undefined : undefined,
     screenshot,
     method,
   });
+
+  // UPI with a UTR is booked at once (like a gateway) so the club has nothing to approve; staff can still
+  // reject it later if the money never arrived. Cash stays pending until the club confirms it.
+  if (method === "qr") {
+    const payment = subscription.payments[subscription.payments.length - 1];
+    payment.status = "verified";
+    payment.verifiedAt = new Date();
+    payment.autoVerified = true;
+    const updated = await recalcSubscriptionTotals(subscription);
+    await updated.populate("student", "firstName lastName");
+    notifyPaymentVerified(updated, payment, subscription.company, "UPI (auto)");
+    return res.json({ success: true, message: "Payment recorded", data: updated });
+  }
 
   res.json({
     success: true,
@@ -963,12 +760,19 @@ const rejectQrPayment = asyncHandler(async (req, res) => {
     throw new Error("Subscription not found");
   }
   const payment = subscription.payments.id(req.params.paymentId);
-  if (!payment || payment.status !== "pending") {
+  const autoOk = payment?.status === "verified" && payment.autoVerified;
+  if (!payment || (payment.status !== "pending" && !autoOk)) {
     res.status(400);
     throw new Error("This payment is not awaiting verification");
   }
 
   const { reason } = req.body;
+  if (autoOk) {
+    // money never arrived: take it back off the balance
+    subscription.amountPaid = Math.max(0, (subscription.amountPaid || 0) - payment.amount);
+    subscription.paymentStatus = subscription.amountPaid > 0 ? "partial" : "pending";
+    if (subscription.status === "active") subscription.status = "pending_renewal";
+  }
   payment.status = "rejected";
   payment.rejectedBy = req.user._id;
   payment.rejectionReason = reason || "";
@@ -1214,9 +1018,8 @@ const bulkImportSubscriptions = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+  utrUsed,
   getSubscriptions,
-  createOrder,
-  verifyPayment,
   createQrRenewalRequest,
   assignSubscription,
   recordCashSubscription,
@@ -1230,7 +1033,6 @@ module.exports = {
   resumeSubscription,
   bulkImportSubscriptions,
   // shared with the public payment-link flow (services/paymentLinkService.js)
-  getCompanyPaymentCreds,
   recalcSubscriptionTotals,
   notifyPaymentVerified,
 };

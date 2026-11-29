@@ -13,6 +13,7 @@ const paymentAttemptSchema = new mongoose.Schema(
       default: "qr",
     },
     utrNumber: { type: String },
+    autoVerified: { type: Boolean, default: false }, // UPI booked from the parent's UTR, not checked by staff
     transactionNumber: { type: String },
     screenshot: { type: String },
     razorpayOrderId: { type: String },

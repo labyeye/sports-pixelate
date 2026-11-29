@@ -38,8 +38,9 @@ const ANY_LOGGED_IN_WRITES = new Set([
   "auth POST /otp/verify",
   "auth POST /otp/select-academy",
   "auth POST /switch-academy",
-  "pay POST /:token/order",
-  "pay POST /:token/verify", // payment-link token
+  "pay POST /:token/utr", // payment-link token
+  "pay POST /:token/online", // payment-link token
+  "pay POST /:token/online/verify", // payment-link token
   "auth POST /2fa/setup",
   "auth POST /2fa/confirm",
   "auth POST /2fa/disable",

@@ -51,5 +51,6 @@ const paymentLinkSchema = new mongoose.Schema(
 );
 
 paymentLinkSchema.index({ subscription: 1, month: 1 }, { unique: true });
+paymentLinkSchema.index({ orderId: 1 }, { sparse: true });
 
 module.exports = mongoose.model("PaymentLink", paymentLinkSchema);
